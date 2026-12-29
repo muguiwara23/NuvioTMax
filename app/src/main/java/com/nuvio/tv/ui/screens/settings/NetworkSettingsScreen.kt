@@ -203,6 +203,41 @@ fun AdvancedSettingsContent(
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     val scope = rememberCoroutineScope()
+    var previewStatus by remember { mutableStateOf("Solo cuenta entradas HTTP/HTTPS. No guarda ni reproduce la lista.") }
+    var readingPlaylist by remember { mutableStateOf(false) }
+    fun inspectPlaylist(uri: android.net.Uri?) {
+        if (readingPlaylist) return
+        readingPlaylist = true
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val reader = if (uri == null) {
+                        java.io.StringReader(
+                            "#EXTM3U\n#EXTINF:-1 group-title=Noticias,Uno\nhttps://demo.test/1\n" +
+                                "#EXTINF:-1 group-title=Noticias,Dos\nhttps://demo.test/2\n" +
+                                "#EXTINF:-1 group-title=Cultura,Tres\nhttps://demo.test/3"
+                        )
+                    } else {
+                        require(uri.scheme == "content")
+                        requireNotNull(context.contentResolver.openInputStream(uri)).reader(Charsets.UTF_8)
+                    }
+                    reader.use { com.nuvio.tv.iptv.M3uPreview.inspect(it) }
+                }
+                previewStatus = (if (uri == null) "Prueba" else "Archivo") +
+                    " · Entradas: ${result.entries} · Grupos: ${result.groups} · Omitidas: ${result.skipped}"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                previewStatus = "No se pudo leer. Elige una lista M3U extendida en UTF-8 de hasta 32 millones de caracteres."
+            } finally {
+                readingPlaylist = false
+            }
+        }
+    }
+    val choosePlaylist = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) inspectPlaylist(uri) }
+
     val unknownError = stringResource(R.string.error_unknown)
 
     // DV Diagnostics: reuse the playback settings store for the conversion-mode
@@ -451,6 +486,40 @@ fun AdvancedSettingsContent(
                         Modifier
                     }
                 )
+            }
+        }
+
+        if (com.nuvio.tv.BuildConfig.IS_DEBUG_BUILD) {
+            item(key = "tmax_iptv_preview") {
+                SettingsGroupCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    title = "T-Max · IPTV"
+                ) {
+                    SettingsActionRow(
+                        title = "Revisar lista M3U local",
+                        subtitle = previewStatus,
+                        value = if (readingPlaylist) "Leyendo…" else "Elegir archivo",
+                        onClick = {
+                            if (!readingPlaylist) {
+                                try {
+                                    choosePlaylist.launch(arrayOf("*/*"))
+                                } catch (_: android.content.ActivityNotFoundException) {
+                                    previewStatus = "La TV no tiene selector de archivos. Usa la lista de prueba."
+                                } catch (_: SecurityException) {
+                                    previewStatus = "El sistema no permitió abrir el selector."
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                    )
+                    SettingsActionRow(
+                        title = "Usar lista de prueba",
+                        subtitle = "Tres entradas ficticias en dos grupos. Sin conexión al proveedor.",
+                        value = "Probar",
+                        onClick = { if (!readingPlaylist) inspectPlaylist(null) },
+                        modifier = Modifier
+                    )
+                }
             }
         }
 
